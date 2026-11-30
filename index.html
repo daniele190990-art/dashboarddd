@@ -75,11 +75,7 @@ button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid
 .m b{display:block;font-size:20px;font-variant-numeric:tabular-nums}
 .m span{font-size:12px;color:var(--ink2)}
 
-.chip{display:inline-block;padding:2px 10px;border-radius:999px;font-weight:700;font-size:13px;color:#fff;background:var(--neutral)}
-.chip.ok{background:var(--ok)} .chip.warn{background:var(--warn);color:var(--ink)} .chip.crit{background:var(--crit)}
-.bloco{margin-top:12px}
-.bloco h3{font-size:14px;margin:0 0 4px;font-weight:700}
-.bloco p{margin:0;color:var(--ink)}
+.m b.load{font-size:14px;font-weight:500;color:var(--ink2)}
 ul.dicas{margin:6px 0 0;padding-left:18px}
 ul.dicas li{margin:3px 0}
 
@@ -119,17 +115,16 @@ input{width:100%;height:40px;border:1.5px solid var(--line);border-radius:10px;p
   <div class="banner" id="banner" aria-live="polite" hidden>
     <div class="nivel" id="bNivel">Aguardando dados</div>
     <p id="bAgora">Conectando ao broker MQTT...</p>
-    <p id="bMes"></p>
   </div>
 
   <section class="gauge">
-    <h2>Consumo atual</h2>
+    <h2>Uso da potência disponível</h2>
     <svg viewBox="0 0 200 110" aria-hidden="true">
       <path d="M20 100 A80 80 0 0 1 180 100" fill="none" stroke="#F3E3E9" stroke-width="16" stroke-linecap="round"/>
       <path id="gArc" d="M20 100 A80 80 0 0 1 180 100" pathLength="100" fill="none" stroke="#B8A2AB" stroke-width="16" stroke-linecap="round" stroke-dasharray="0 100"/>
     </svg>
     <div class="big" id="gPct">--%</div>
-    <div class="small"><span id="gW">--</span> W em uso de <span id="gMax">36</span> W</div>
+    <div class="small"><span id="gW">--</span> W em uso de <span id="gMax">36</span> W disponíveis</div>
   </section>
 
   <section>
@@ -143,25 +138,19 @@ input{width:100%;height:40px;border:1.5px solid var(--line);border-radius:10px;p
       <div class="m"><span>Hoje</span><b id="eDia">--</b></div>
       <div class="m"><span>Este mês</span><b id="eMes">--</b></div>
     </div>
+    <p class="nota" id="hAtual"></p>
   </section>
 
   <section>
-    <h2>Sugestão de economia</h2>
-    <p id="sTexto" style="margin:0">Aguardando dados de hoje.</p>
-    <p class="nota" id="sNota"></p>
-  </section>
-
-  <section>
-    <h2>Variação diária</h2>
-    <div><span class="chip" id="vChip">Sem dados</span> <b id="vPct" style="margin-left:6px"></b></div>
-    <div class="bloco"><h3 id="vCausaT">Causa</h3><p id="vCausa">Aguardando histórico.</p></div>
-    <div class="bloco"><h3>Consumo por área hoje</h3><div class="share" id="vShare"></div></div>
+    <h2>Consumo por área hoje</h2>
+    <div class="share" id="vShare"></div>
   </section>
 
   <section>
     <h2>Últimos 7 dias</h2>
-    <svg class="chart" id="chart" viewBox="0 0 300 130" role="img" aria-label="Consumo diário dos últimos 7 dias"></svg>
+    <svg class="chart" id="chart" viewBox="0 0 320 200" role="img" aria-label="Consumo diário dos últimos 7 dias"></svg>
     <p class="nota" id="chartNota"></p>
+    <p class="nota" id="chartHora" style="margin-top:2px"></p>
   </section>
 
   <section>
@@ -169,7 +158,7 @@ input{width:100%;height:40px;border:1.5px solid var(--line);border-radius:10px;p
       <summary>Ajustes</summary>
       <p class="sub" style="margin-top:10px">Lâmpadas por área (todas iguais na mesma área)</p>
       <div id="cfgLamp"></div>
-      <p class="nota">Potência total instalada: <b id="lampTotal">--</b> W</p>
+      <p class="nota">Potência total disponível: <b id="lampTotal">--</b> W</p>
       <button class="btn ativo salvar" id="bSalvarLamp">Salvar</button>
     </details>
   </section>
@@ -212,7 +201,8 @@ function toast(msg){
 const ST = { mqtt:false, esp:null, areas:[null,null,null,null], portao:null };
 const EN = { w:null, wh:null };
 let HIST = null;
-let AN = null;
+let HST = "carregando";   // carregando | ok | erro | sem
+let HORA = null;          // hora da última atualização do histórico
 
 function pctAgora(){
   if (EN.w==null || ST.esp===false || CONFIG.maxW<=0) return null;
@@ -222,30 +212,6 @@ function nivelAgora(){
   const p = pctAgora(); if (p==null) return null;
   return p < 50 ? 0 : p < 80 ? 1 : 2;
 }
-/* ===== VARIAÇÃO DIÁRIA: hoje x ontem =====
-   Hoje ainda não acabou, então compara a MÉDIA por hora:
-   hoje = Wh de hoje ÷ horas que já passaram; ontem = Wh de ontem ÷ 24 h. */
-function analisar(h){
-  if (!h || !Array.isArray(h.dias) || h.dias.length < 2) return null;
-  const n = h.dias.length;
-  const whHoje = h.dias[n-1].wh, whOntem = h.dias[n-2].wh;
-  const agora = new Date(), meiaNoite = new Date(agora); meiaNoite.setHours(0,0,0,0);
-  const horasHoje = Math.max(0.25, (agora - meiaNoite) / 3600000);
-  const avgHoje = whHoje / horasHoje, avgOntem = whOntem / 24;
-  let varPct = null, nivel = null;
-  if (avgOntem > 0){
-    varPct = (avgHoje - avgOntem) / avgOntem * 100;
-    nivel = varPct <= 10 ? 0 : varPct <= 25 ? 1 : 2;
-  }
-  const aDia = Array.isArray(h.aDia) ? h.aDia : null;
-  const aOntem = Array.isArray(h.aOntem) ? h.aOntem : null;
-  const ah = aDia ? aDia.map(x => x / horasHoje) : null;
-  const ao = aOntem ? aOntem.map(x => x / 24) : null;
-  let share = null;
-  if (aDia){ const s = aDia.reduce((a,b)=>a+b,0); share = aDia.map(x => s>0 ? x/s*100 : 0); }
-  return {avgHoje, avgOntem, varPct, nivel, ah, ao, share};
-}
-
 function renderGauge(){
   const arc = $("gArc");
   const p = pctAgora();
@@ -290,7 +256,6 @@ function renderLista(){
 
 function renderBanner(){
   const nA = nivelAgora();
-  const nM = AN ? AN.nivel : null;
   const b = $("banner");
   b.className = "banner";
   b.hidden = false;
@@ -298,113 +263,91 @@ function renderBanner(){
     b.classList.add("crit");
     $("bNivel").textContent = "ESP32 offline";
     $("bAgora").textContent = "O ESP32 está desligado ou sem internet. Os estados mostrados são a última leitura recebida.";
-    $("bMes").textContent = ""; return;
-  }
-  // Sem dados ainda: o aviso fica escondido (as bolinhas do topo já mostram a conexão)
-  if (nA==null && nM==null){ b.hidden = true; return; }
-  const pior = Math.max(nA==null?0:nA, nM==null?0:nM);
-  b.classList.add(NIVEIS[pior].c);
-  $("bNivel").textContent = "Consumo " + NIVEIS[pior].n.toLowerCase();
-  // A potência já aparece no medidor; o banner só diz o nível e o motivo
-  const pelaMes = nM!=null && (nA==null || nM>=nA);
-  $("bAgora").textContent = pelaMes
-    ? `Hoje ${AN.varPct>0?"+":""}${num1(AN.varPct)}% em relação a ontem`
-    : (nA!=null ? `${Math.round(pctAgora())}% da potência instalada em uso agora` : "");
-  $("bMes").textContent = "";
-}
-
-function renderConsumo(){
-  if (!HIST){
-    ["eDia","eMes"].forEach(i => $(i).textContent = "--");
     return;
   }
-  $("eDia").textContent = fmtE(HIST.dia);
-  $("eMes").textContent = fmtE(HIST.mes);
+  // Sem dados ainda: o aviso fica escondido (as bolinhas do topo já mostram a conexão)
+  if (nA==null){ b.hidden = true; return; }
+  b.classList.add(NIVEIS[nA].c);
+  $("bNivel").textContent = "Uso da potência: " + NIVEIS[nA].n.toLowerCase();
+  $("bAgora").textContent = Math.round(pctAgora()) + "% da potência disponível em uso agora";
 }
 
-/* ===== SUGESTÃO DE ECONOMIA (dados de HOJE) =====
-   Tempo ligada = energia da área (Wh) ÷ potência da área (W).
-   Usa o tempo, e não o consumo, para não culpar a área que só tem mais lâmpadas. */
-const fmtH = h => h < 1 ? Math.round(h*60) + " min" : num1(h) + " h";
-function renderSugestao(){
+const horaTxt = d => d.toLocaleTimeString("pt-BR",{hour:"2-digit",minute:"2-digit"});
+function txtHora(){
+  if (HST==="carregando") return "Carregando histórico…";
+  if (HST==="sem") return "Histórico não configurado.";
+  if (HST==="erro") return HORA ? "Falha ao atualizar. Última atualização às " + horaTxt(HORA) + "." : "Não foi possível carregar o histórico. Tentando de novo…";
+  return HORA ? "Histórico atualizado às " + horaTxt(HORA) : "";
+}
+function renderConsumo(){
+  const ok = HIST && typeof HIST.dia === "number" && typeof HIST.mes === "number";
+  [["eDia","dia"],["eMes","mes"]].forEach(([id,k]) => {
+    const el = $(id);
+    if (ok){ el.className = ""; el.textContent = fmtE(HIST[k]); }
+    else { el.className = "load"; el.textContent = HST==="carregando" ? "Carregando…" : "--"; }
+  });
+  $("hAtual").textContent = txtHora();
+}
+
+function renderPorArea(){
   const aDia = HIST && Array.isArray(HIST.aDia) ? HIST.aDia : null;
+  const el = $("vShare");
   if (!aDia){
-    $("sTexto").textContent = "Aguardando dados de hoje.";
-    $("sNota").textContent = ""; return;
+    el.innerHTML = `<p class="nota" style="margin:0">${HST==="carregando" ? "Carregando…" : "Aguardando dados por área de hoje."}</p>`;
+    return;
   }
-  let top = -1, horas = 0;
-  for (let i=0;i<4;i++){
-    const w = LAMP.q[i] * LAMP.w[i];
-    if (w <= 0) continue;
-    const hh = aDia[i] / w;
-    if (hh > horas){ horas = hh; top = i; }
-  }
-  if (top < 0 || horas < 0.25){
-    $("sTexto").textContent = "Hoje nenhuma área ficou muito tempo ligada. Continue assim!";
-    $("sNota").textContent = ""; return;
-  }
-  const w = LAMP.q[top] * LAMP.w[top];
-  const corte = Math.min(1, horas / 2);          // sugere cortar 1 h (ou metade, se ficou pouco tempo)
-  const ecoDia = w * corte;                       // Wh economizados por dia
-  $("sTexto").innerHTML = `Hoje, até agora, a <b>${NOMES[top]}</b> foi a que ficou mais tempo ligada: <b>${fmtH(horas)}</b>. `
-    + `Desligando ${fmtH(corte)} mais cedo, você economiza cerca de <b>${fmtE(ecoDia)}</b> por dia.`;
-  $("sNota").textContent = `Cálculo: ${num1(w)} W × ${fmtH(corte)} = ${fmtE(ecoDia)}.`;
+  const tot = aDia.reduce((a,b)=>a+b,0);
+  el.innerHTML = aDia.map((x,i)=>{
+    const p = tot>0 ? x/tot*100 : 0;
+    return `<div class="item"><div class="lin"><span>${NOMES[i]}</span><b>${Math.round(p)}%</b></div><div class="barra"><i style="width:${p}%"></i></div></div>`;
+  }).join("");
 }
 
-function renderVariacao(){
-  const chip = $("vChip");
-  chip.className = "chip";
-  if (!AN){
-    chip.textContent = "Sem dados"; $("vPct").textContent = "";
-    $("vCausaT").textContent = "Situação";
-    $("vCausa").textContent = "Aguardando histórico."; $("vShare").innerHTML = ""; return;
-  }
-  let causa;
-  $("vCausaT").textContent = "Causa";
-  if (AN.varPct==null){
-    chip.textContent = "Sem base";
-    $("vPct").textContent = `potência média hoje: ${num1(AN.avgHoje)} W`;
-    $("vCausaT").textContent = "Situação";
-    causa = "Ontem não houve consumo registrado, então ainda não dá para comparar.";
-  } else {
-    chip.classList.add(NIVEIS[AN.nivel].c);
-    chip.textContent = NIVEIS[AN.nivel].n;
-    $("vPct").textContent = `${AN.varPct>0?"+":""}${num1(AN.varPct)}% (${num1(AN.avgOntem)} W → ${num1(AN.avgHoje)} W)`;
-    if (AN.nivel===0){
-      causa = AN.varPct < -5 ? "Hoje o consumo está menor que ontem." : "Hoje o consumo está parecido com o de ontem.";
-    } else {
-      let best=-1, delta=0;
-      if (AN.ah && AN.ao) for (let i=0;i<4;i++){ const d = AN.ah[i]-AN.ao[i]; if (d>delta){delta=d;best=i;} }
-      if (best<0) causa = "Hoje o consumo está maior que ontem.";
-      else causa = `${NOMES[best]} foi a que mais pesou: a média foi de ${num1(AN.ao[best])} W ontem para ${num1(AN.ah[best])} W hoje (+${num1(delta)} W). Ela está ficando mais tempo ligada.`;
-    }
-  }
-  $("vCausa").textContent = causa;
-  $("vShare").innerHTML = AN.share
-    ? AN.share.map((p,i)=>`<div class="item"><div class="lin"><span>${NOMES[i]}</span><b>${Math.round(p)}%</b></div><div class="barra"><i style="width:${p}%"></i></div></div>`).join("")
-    : `<p class="nota" style="margin:0">Aguardando dados por área de hoje.</p>`;
+/* escala "redonda" para o eixo: 8 -> 8, 730 -> 800, 1300 -> 1500 */
+function niceMax(v){
+  const e = Math.pow(10, Math.floor(Math.log10(v))), f = v / e;
+  const m = [1,1.2,1.5,2,2.5,3,4,5,6,8,10].find(k => k >= f - 1e-9) || 10;
+  return m * e;
 }
+const rot = v => v >= 1000 ? num1(v/1000).replace(",0","") + "k" : String(Math.round(v));
 
 function renderGrafico(){
   const svg = $("chart");
-  if (!HIST || !HIST.dias){ svg.innerHTML = ""; $("chartNota").textContent = "Sem histórico para mostrar."; return; }
-  const d = HIST.dias, max = Math.max(1, ...d.map(x=>x.wh));
-  const w = 300, h = 130, base = 104, topo = 18, bw = 26, gap = (w - d.length*bw) / (d.length+1);
-  let s = `<line x1="0" y1="${base}" x2="${w}" y2="${base}" stroke="#EFDCE3"/>`;
-  d.forEach((x,i)=>{
-    const alt = Math.max(2, (x.wh/max)*(base-topo));
-    const px = gap + i*(bw+gap);
-    s += `<rect x="${px}" y="${base-alt}" width="${bw}" height="${alt}" rx="4" fill="#B5617C"/>`;
-    if (x.wh > 0) s += `<text x="${px+bw/2}" y="${base-alt-4}" text-anchor="middle" font-size="9" fill="#3A2430">${x.wh>=1000?num1(x.wh/1000)+"k":Math.round(x.wh)}</text>`;
-    s += `<text x="${px+bw/2}" y="122" text-anchor="middle" font-size="9" fill="#7A5B68">${x.d}</text>`;
+  const d = HIST && Array.isArray(HIST.dias) && HIST.dias.length ? HIST.dias : null;
+  $("chartHora").textContent = (!d && HST==="carregando") ? "" : txtHora();   // evita repetir "Carregando" dentro e fora do gráfico
+  if (!d){
+    const msg = HST==="carregando" ? "Carregando histórico…" : HST==="erro" ? "Não foi possível carregar o histórico" : HST==="sem" ? "Histórico não configurado" : "Sem histórico para mostrar";
+    svg.setAttribute("aria-label", msg);
+    svg.innerHTML = `<line x1="38" y1="160" x2="312" y2="160" stroke="#EFDCE3"/><text x="175" y="96" text-anchor="middle" font-size="14" fill="#7A5B68">${msg}</text>`;
+    $("chartNota").textContent = "";
+    return;
+  }
+  const W = 320, base = 160, topo = 22, esq = 38, dir = 8;
+  const max = niceMax(Math.max(1, ...d.map(x => x.wh)));
+  const slot = (W - esq - dir) / d.length, bw = Math.min(30, slot * 0.62);
+  let s = "";
+  [0, 0.5, 1].forEach(f => {
+    const y = base - f * (base - topo);
+    s += `<line x1="${esq}" y1="${y}" x2="${W-dir}" y2="${y}" stroke="${f===0 ? "#CDB3BD" : "#EFDCE3"}"/>`;
+    s += `<text x="${esq-6}" y="${y+4}" text-anchor="end" font-size="11" fill="#7A5B68">${rot(max*f)}</text>`;
+  });
+  d.forEach((x,i) => {
+    const hoje = i === d.length - 1;
+    const alt = Math.max(3, (x.wh / max) * (base - topo));
+    const px = esq + i*slot + (slot - bw)/2, cx = px + bw/2;
+    s += `<rect x="${px}" y="${base-alt}" width="${bw}" height="${alt}" rx="4" fill="${hoje ? "#8A3556" : "#B5617C"}"/>`;
+    s += `<text x="${cx}" y="${base-alt-5}" text-anchor="middle" font-size="12" font-weight="${hoje ? 700 : 400}" fill="${x.wh>0 ? "#3A2430" : "#7A5B68"}">${x.wh>0 ? rot(x.wh) : "0"}</text>`;
+    s += `<text x="${cx}" y="178" text-anchor="middle" font-size="11" fill="#7A5B68">${x.d}</text>`;
+    if (hoje) s += `<text x="${cx}" y="194" text-anchor="middle" font-size="11" font-weight="700" fill="#8A3556">hoje</text>`;
   });
   svg.innerHTML = s;
+  svg.setAttribute("aria-label", "Consumo diário em Wh: " + d.map(x => x.d + " " + Math.round(x.wh)).join(", "));
   const tot = d.reduce((a,x)=>a+x.wh, 0);
-  $("chartNota").textContent = `Total da semana: ${fmtE(tot)} · consumo por dia em Wh`;
+  $("chartNota").textContent = `Total da semana: ${fmtE(tot)} · Wh por dia · hoje ainda em andamento`;
 }
 
 function renderTudo(){
-  renderGauge(); renderLista(); renderConsumo(); renderSugestao(); renderVariacao(); renderGrafico(); renderBanner();
+  renderGauge(); renderLista(); renderConsumo(); renderPorArea(); renderGrafico(); renderBanner();
 }
 
 let client;
@@ -431,12 +374,12 @@ function conectar(){
     if (t === CONFIG.topicoEstado){
       for (let i=0;i<4;i++) ST.areas[i] = p.charAt(i) === "1";
       ST.portao = p.charAt(4) === "A";
-      renderLista(); renderVariacao();
+      renderLista();
     } else if (t === CONFIG.topicoEnergia){
       const [w, wh] = p.split(",").map(parseFloat);
       if (!isNaN(w)) EN.w = w;
       if (!isNaN(wh)) EN.wh = wh;
-      renderGauge(); renderConsumo(); renderVariacao(); renderBanner();
+      renderGauge(); renderConsumo(); renderBanner();
     } else if (t === CONFIG.topicoStatus){
       setEsp(p === "online");
     } else if (t === CONFIG.topicoConfig){
@@ -445,7 +388,7 @@ function conectar(){
         for (let i=0;i<4;i++){ LAMP.q[i] = v[i*2]; LAMP.w[i] = v[i*2+1]; }
         CONFIG.maxW = LAMP.q.reduce((s,q,i) => s + q*LAMP.w[i], 0) || 1;
         $("gMax").textContent = num1(CONFIG.maxW);
-        renderAjustesLamp(); renderGauge(); renderBanner(); renderVariacao(); renderSugestao();
+        renderAjustesLamp(); renderGauge(); renderBanner();
       }
     }
   };
@@ -471,14 +414,15 @@ function urlOk(u){ return typeof u === "string" && u.indexOf("https://script.goo
 async function carregarHistorico(){
   if (!urlOk(AJ.sheetsUrl)){
     $("dHist").className = "dot"; $("tHist").textContent = "Histórico";
-    HIST = null; AN = null; renderTudo(); return;
+    HIST = null; HST = "sem"; renderTudo(); return;
   }
   try {
     const r = await fetch(AJ.sheetsUrl + (AJ.sheetsUrl.indexOf("?")>=0 ? "&" : "?") + "resumo=1");
     HIST = await r.json();
-    AN = analisar(HIST);
+    HST = "ok"; HORA = new Date();
     $("dHist").className = "dot on"; $("tHist").textContent = "Histórico";
   } catch(e){
+    HST = "erro";
     $("dHist").className = "dot off"; $("tHist").textContent = "Histórico";
   }
   renderTudo();
